@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GeoAdjust Web - Bình sai & Xử lý Lưới Trắc địa VN-2000</title>
+    <link rel="stylesheet" href="styles.css">
+    <!-- Thư viện tạo file Excel (.xlsx) mượt mà trực tiếp tại Client-side trình duyệt -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body class="light-mode">
+
+    <div id="app-container">
+        
+        <!-- =========================================================
+             SIDEBAR: HỆ THỐNG ĐIỀU KHIỂN & CẤU HÌNH
+             ========================================================= -->
+        <aside id="sidebar">
+            <div class="brand">
+                <h1>🌐 GeoAdjust Web</h1>
+                <p>Bình sai Lưới Trắc địa VN-2000</p>
+            </div>
+
+            <!-- Khung tên công trình -->
+            <div class="sidebar-card">
+                <label for="input-project-name">Tên công trình:</label>
+                <input type="text" id="input-project-name" value="Lưới khống chế trắc địa Bình Sai" placeholder="Nhập tên công trình..." style="text-align: left;">
+            </div>
+
+            <!-- Khung cấu hình tham số chiếu -->
+            <div class="sidebar-card">
+                <label for="input-meridian">Kinh tuyến trục (λ₀):</label>
+                <input type="number" id="input-meridian" value="105.5" step="0.1" min="100" max="112">
+            </div>
+
+            <!-- Menu chuyển tab chính -->
+            <ul class="nav-menu">
+                <li class="nav-item active" data-target="panel-dashboard">
+                    <a class="nav-link">📊 Sơ đồ & Đánh giá</a>
+                </li>
+                <li class="nav-item" data-target="panel-import">
+                    <a class="nav-link">📥 Nhập file CSV</a>
+                </li>
+                <li class="nav-item" data-target="panel-editor">
+                    <a class="nav-link">✏️ Biên tập Số liệu</a>
+                </li>
+                <li class="nav-item" data-target="panel-results">
+                    <a class="nav-link">📋 Kết quả Bình sai</a>
+                </li>
+                <li class="nav-item" data-target="panel-export">
+                    <a class="nav-link">💾 Xuất Báo cáo</a>
+                </li>
+            </ul>
+
+            <!-- Chức năng phụ ở chân Sidebar -->
+            <div class="sidebar-footer">
+                <div class="sidebar-info">
+                    Múi chiếu: 3° | K₀ = 0.9999<br>
+                    Ellipsoid: WGS-84<br>
+                    © 2026 GeoAdjust Web Engine
+                </div>
+            </div>
+        </aside>
+
+        <!-- =========================================================
+             WORKSPACE: KHU VỰC HIỂN THỊ CHÍNH
+             ========================================================= -->
+        <main id="workspace">
+            
+            <!-- Header bar phía trên -->
+            <header id="header">
+                <h2 id="active-panel-title">📊 SƠ ĐỒ ĐỒ HỌA MẠNG LƯỚI & ĐÁNH GIÁ ĐỘ CHÍNH XÁC</h2>
+                
+                <div class="header-stats">
+                    <div class="stat-pill">
+                        <span class="dot"></span>
+                        <span id="stat-nodes-count">23 Điểm nút</span>
+                    </div>
+                    <div class="stat-pill" style="border-color: var(--accent-blue);">
+                        <span style="color: var(--accent-blue);">📏</span>
+                        <span id="stat-edges-count">41 Baseline</span>
+                    </div>
+                </div>
+            </header>
+
+            <!-- Khung chứa nội dung các Tab Panel -->
+            <div class="content-body">
+
+                <!-- -------------------------------------------------
+                     PANEL 1: DASHBOARD (MẠNG LƯỚI & SAI SỐ)
+                     ------------------------------------------------- -->
+                <section id="panel-dashboard" class="panel active">
+                    <div class="dashboard-grid">
+                        
+                        <!-- Biểu đồ mạng lưới SVG tương tác bên trái -->
+                        <div class="canvas-container">
+                            <div class="canvas-header">
+                                <span class="canvas-title">SƠ ĐỒ BIỂU DIỄN HÌNH HỌC LƯỚI KHỐNG CHẾ TRẮC ĐỊA</span>
+                                <div class="canvas-legend">
+                                    <div class="legend-item"><span class="legend-color base"></span><span>Trạm gốc</span></div>
+                                    <div class="legend-item"><span class="legend-color adj"></span><span>Trạm bình sai</span></div>
+                                    <div class="legend-item"><span class="legend-color line"></span><span>Đường đo đo nối</span></div>
+                                </div>
+                            </div>
+                            
+                            <!-- Đồ họa SVG biểu diễn lưới trắc địa -->
+                            <svg id="network-svg" class="geodetic-svg"></svg>
+                        </div>
+
+                        <!-- Sidebar Đánh giá & Chi tiết điểm bên phải -->
+                        <div class="dashboard-side-panel">
+                            
+                            <!-- Hộp thông tin điểm khi hover hoặc nhấp chọn -->
+                            <div class="dashboard-card">
+                                <h3 class="dashboard-card-title" style="color: var(--accent-orange);">📍 THÔNG TIN ĐIỂM TRẠM</h3>
+                                <div id="node-details-container">
+                                    <p style="font-size: 12px; font-style: italic; color: var(--text-secondary); text-align: center; padding: 20px 0;">
+                                        Nhấp chuột hoặc di chuột vào các điểm nút trên sơ đồ mạng lưới để hiển thị chi tiết tọa độ.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <!-- Báo cáo chỉ tiêu sai số lưới -->
+                            <div class="dashboard-card" style="flex-grow: 1;">
+                                <h3 class="dashboard-card-title" style="color: var(--accent-green);">📈 CHỈ TIÊU CHẤT LƯỢNG SAI SỐ</h3>
+                                <div class="quality-item">
+                                    <div class="quality-label">
+                                        <span>Sai số đơn vị trọng số (M₀)</span>
+                                        <span id="val-m0" class="quality-value">1.000</span>
+                                    </div>
+                                    <div class="quality-meter"><div class="quality-meter-fill green" style="width: 100%;"></div></div>
+                                </div>
+                                <div class="quality-item">
+                                    <div class="quality-label">
+                                        <span>Sai số vị trí điểm Min (mpmin)</span>
+                                        <span id="val-mpmin" class="quality-value">0.001 m (TN11)</span>
+                                    </div>
+                                    <div class="quality-meter"><div class="quality-meter-fill green" style="width: 15%;"></div></div>
+                                </div>
+                                <div class="quality-item">
+                                    <div class="quality-label">
+                                        <span>Sai số vị trí điểm Max (mpmax)</span>
+                                        <span id="val-mpmax" class="quality-value">0.006 m (BANGDA)</span>
+                                    </div>
+                                    <div class="quality-meter"><div class="quality-meter-fill orange" style="width: 75%;"></div></div>
+                                </div>
+                                <div class="quality-item">
+                                    <div class="quality-label">
+                                        <span>Sai số tương đối Min (ms/smin)</span>
+                                        <span id="val-mssmin" class="quality-value">1/9473494 (669564_N5)</span>
+                                    </div>
+                                    <div class="quality-meter"><div class="quality-meter-fill green" style="width: 10%;"></div></div>
+                                </div>
+                                <div class="quality-item">
+                                    <div class="quality-label">
+                                        <span>Sai số tương đối Max (ms/smax)</span>
+                                        <span id="val-mssmax" class="quality-value">1/78888 (T2_T3)</span>
+                                    </div>
+                                    <div class="quality-meter"><div class="quality-meter-fill orange" style="width: 85%;"></div></div>
+                                </div>
+                            </div>
+                        </div>
+
+                    </div>
+                </section>
+
+                <!-- -------------------------------------------------
+                     PANEL 2: IMPORT CSV
+                     ------------------------------------------------- -->
+                <section id="panel-import" class="panel">
+                    <div class="import-container">
+                        <div id="drop-zone">
+                            <span class="import-icon">📥</span>
+                            <h3 class="import-title">Kéo & Thả tệp CSV trắc địa vào đây</h3>
+                            <p class="import-desc">Tải lên tệp tọa độ CSV tùy chỉnh để phần mềm tự động tính toán bình sai và cập nhật sơ đồ mạng lưới tức thời.</p>
+                            <button class="import-btn">Chọn tệp từ máy tính</button>
+                            <input type="file" id="csv-file-input" style="display: none;" accept=".csv">
+                        </div>
+
+                        <!-- Liên kết tải tệp mẫu -->
+                        <a id="download-template-link" class="template-btn">📄 Tải tệp CSV cấu trúc mẫu trắc địa (.csv)</a>
+
+                        <!-- Khung xem trước bảng dữ liệu vừa nạp -->
+                        <div id="preview-table-box" class="preview-table-container">
+                            <div class="preview-table-header">
+                                <span class="preview-table-title">👀 BẢNG XEM TRƯỚC TỌA ĐỘ NẠP (FIRST 5 ROWS)</span>
+                                <button id="btn-process-imported" class="preview-process-btn">⚙️ Chạy Bình Sai Ngay</button>
+                            </div>
+                            <div class="table-scroller">
+                                <table id="imported-preview-table" class="data-table">
+                                    <!-- Nạp tự động bằng JS -->
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- -------------------------------------------------
+                     PANEL 3: BIÊN TẬP SỐ LIỆU TỌA ĐỘ THÔ
+                     ------------------------------------------------- -->
+                <section id="panel-editor" class="panel">
+                    <div class="editor-container">
+                        <div class="editor-toolbar">
+                            <span style="font-size: 13px; font-style: italic; color: var(--text-secondary);">
+                                Chỉnh sửa trực tiếp tọa độ phẳng X, Y và Cao độ H VN-2000 của các trạm máy để tính toán lại:
+                            </span>
+                            <div class="editor-btn-group">
+                                <button id="btn-editor-save" class="editor-btn save">💾 Cập nhật & Bình sai</button>
+                                <button id="btn-editor-reset" class="editor-btn reset"> Khôi phục Mặc định</button>
+                            </div>
+                        </div>
+
+                        <div class="editor-scroller">
+                            <div id="editor-data-grid" class="editor-grid">
+                                <!-- Tạo tự động 23 dòng nhập liệu bằng JS -->
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- -------------------------------------------------
+                     PANEL 4: CÁC BẢNG KẾT QUẢ BÌNH SAI CHUYÊN SÂU
+                     ------------------------------------------------- -->
+                <section id="panel-results" class="panel">
+                    <div class="results-container">
+                        
+                        <!-- Menu phụ phân 7 bảng bình sai -->
+                        <nav class="results-tabs">
+                            <button class="results-tab-link active" data-table="table1">Bảng 1 (Gia số XYZ)</button>
+                            <button class="results-tab-link" data-table="table2">Bảng 2 (Sai số khép)</button>
+                            <button class="results-tab-link" data-table="table3-1">Bảng 3-1 (Bình sai Góc)</button>
+                            <button class="results-tab-link" data-table="table3-2">Bảng 3-2 (Bình sai Cạnh)</button>
+                            <button class="results-tab-link" data-table="table3-3">Bảng 3-3 (Bình sai H)</button>
+                            <button class="results-tab-link" data-table="table4">Bảng 4 (Không gian XYZ)</button>
+                            <button class="results-tab-link" data-table="table5">Bảng 5 (Trắc địa BLH)</button>
+                            <button class="results-tab-link" data-table="table6">Bảng 6 (Phẳng XYh)</button>
+                            <button class="results-tab-link" data-table="table7">Bảng 7 (Sai số tương hỗ)</button>
+                        </nav>
+
+                        <!-- Hiển thị Tên công trình trên bảng -->
+                        <div class="project-banner">
+                            <div class="project-banner-info">
+                                <span class="project-banner-label">📌 Công trình:</span>
+                                <span id="display-project-name" class="project-banner-value">Lưới khống chế trắc địa Bình Sai</span>
+                            </div>
+                        </div>
+
+                        <!-- Bộ điều khiển tìm kiếm -->
+                        <div class="table-controls">
+                            <div class="search-box">
+                                <input type="text" id="table-search-input" placeholder="Tìm kiếm nhanh tên trạm máy (vd: TN11, T1)...">
+                            </div>
+                            <span style="font-size: 11px; font-style: italic; color: var(--text-muted);">
+                                Nhấn vào tiêu đề cột để sắp xếp thứ tự tăng/giảm dần
+                            </span>
+                        </div>
+
+                        <!-- Card Bảng biểu cuộn chứa dữ liệu kết quả -->
+                        <div class="table-card">
+                            <div class="table-scroller">
+                                <table id="adjustment-data-table" class="data-table">
+                                    <thead>
+                                        <tr id="data-table-thead-row">
+                                            <!-- Vẽ bằng JS tùy theo Bảng -->
+                                        </tr>
+                                    </thead>
+                                    <tbody id="data-table-tbody">
+                                        <!-- Điền dữ liệu bằng JS -->
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                    </div>
+                </section>
+
+                <!-- -------------------------------------------------
+                     PANEL 5: XUẤT BÁO CÁO & EXCEL
+                     ------------------------------------------------- -->
+                <section id="panel-export" class="panel">
+                    <div class="export-container">
+                        
+                        <!-- Các nút hành động bên trái -->
+                        <div class="export-control-card">
+                            <h3 style="font-size: 16px; font-weight: 700; margin-bottom: 8px;">💾 XUẤT DỮ LIỆU BÌNH SAI</h3>
+                            <p class="export-desc-text">
+                                Bạn có thể tải toàn bộ kết quả bình sai 7 bảng trắc địa và đánh giá sai số lưới dưới dạng tệp Excel đa bảng (.xlsx) có màu sắc chuyên nghiệp, hoặc tệp Text phẳng (.txt).
+                            </p>
+                            <button id="btn-export-excel-web" class="export-action-btn excel">
+                                📊 Tải về tệp báo cáo EXCEL (.xlsx)
+                            </button>
+                            <button id="btn-export-text-web" class="export-action-btn text">
+                                📄 Tải về tệp báo cáo TEXT (.txt)
+                            </button>
+                        </div>
+
+                        <!-- Khung xem trước báo cáo kỹ thuật bên phải -->
+                        <div class="report-preview-container">
+                            <div class="report-preview-header">
+                                <span>📄 BÁO CÁO KỸ THUẬT PREVIEW (READ-ONLY)</span>
+                                <span>FONT: MONOSPACE</span>
+                            </div>
+                            <textarea id="report-preview-textarea" class="report-preview-box" readonly>
+                                <!-- Tự động sinh báo cáo bằng JS -->
+                            </textarea>
+                        </div>
+
+                    </div>
+                </section>
+
+            </div>
+        </main>
+    </div>
+
+    <!-- Tải mã nguồn xử lý logic chính -->
+    <script src="app.js"></script>
+</body>
+</html>

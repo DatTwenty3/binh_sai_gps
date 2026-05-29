@@ -1,0 +1,12 @@
+;;; Visual LISP make file [V1.0] BS saved to:[D:/5. work/2026/Binh Sai] at:[4/15/26] 
+(PRV-DEF (:target . "BS.VLX")
+	 (:active-x . T)
+	 (:separate-namespace)
+	 (:protected . T)
+	 (:load-file-list (:lsp "BinhSai.lsp"))
+	 (:require-file-list)
+	 (:ob-directory)
+	 (:tmp-directory)
+	 (:optimization . st)
+)
+;; EOF
