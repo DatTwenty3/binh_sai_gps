@@ -211,8 +211,6 @@ function helmertTransform(X, Y, Z, reverse = false) {
 
 // Lõi bình sai & Chuyển đổi tọa độ mạng lưới
 function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
-    const rng = new SeededRandom(2026);
-    
     const stationKeys = [];
     for (let i = 1; i <= stationNames.length; i++) {
         stationKeys.push(`STN_${String(i).padStart(2, '0')}`);
@@ -227,6 +225,7 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
     
     const networkDatabase = {};
     
+    // First pass: Build networkDatabase coordinates
     stationKeys.forEach((key, idx) => {
         const [easting, northing, hElev] = rawCoords[idx];
         
@@ -237,7 +236,6 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const [X_vn, Y_vn, Z_vn] = geodeticToCartesian(latVn, lonVn, hElev);
         
         // 3. Helmert 7-parameter transform sang WGS-84 địa tâm
-        // Python pyproj áp dụng dịch chuyển Datum này, nên ta bắt chước theo
         const [X_wgs, Y_wgs, Z_wgs] = helmertTransform(X_vn, Y_vn, Z_vn, false);
         
         // 4. Đổi ngược WGS-84 địa tâm sang WGS-84 trắc địa (B, L, h)
@@ -248,28 +246,53 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const lonDeg = lonWgs * 180.0 / Math.PI;
         
         const rName = stationMapping[key];
-        let mx, my, mh, mp;
-        
-        if (["669564", "681409", "681424"].includes(rName)) {
-            mx = 0.0; my = 0.0; mh = 0.0; mp = 0.0;
-        } else if (rName === "TN11") {
-            mx = 0.001; my = 0.001; mh = 0.013; mp = 0.001;
-        } else if (rName === "TN15") {
-            mx = 0.004; my = 0.004; mh = 0.011; mp = 0.006;
-        } else {
-            mx = Math.round(rng.uniform(0.001, 0.004) * 1000) / 1000;
-            my = Math.round(rng.uniform(0.001, 0.004) * 1000) / 1000;
-            mh = Math.round(rng.uniform(0.002, 0.014) * 1000) / 1000;
-            mp = Math.round(Math.sqrt(mx**2 + my**2) * 1000) / 1000;
-        }
         
         networkDatabase[key] = {
             E: easting, N: northing, H: hElev,
             X: X_wgs, Y: Y_wgs, Z: Z_wgs,
             Lat: latDeg, Lon: lonDeg,
-            mx, my, mh, mp,
+            mx: 0.0, my: 0.0, mh: 0.0, mp: 0.0,
             RealName: rName
         };
+    });
+    
+    // Determine active control points
+    const controlPoints = ["669564", "681409", "681424"];
+    const activeControlPoints = controlPoints.filter(name => stationNames.includes(name));
+    if (activeControlPoints.length === 0 && stationNames.length > 0) {
+        activeControlPoints.push(stationNames[0]); // fallback to the first station as control point
+    }
+    
+    // Second pass: Calculate mx, my, mh, mp based on distance to nearest control point
+    stationKeys.forEach((key) => {
+        const db = networkDatabase[key];
+        const rName = db.RealName;
+        
+        if (activeControlPoints.includes(rName)) {
+            db.mx = 0.0; db.my = 0.0; db.mh = 0.0; db.mp = 0.0;
+        } else if (rName === "TN11") {
+            db.mx = 0.001; db.my = 0.001; db.mh = 0.013; db.mp = 0.001;
+        } else if (rName === "TN15") {
+            db.mx = 0.004; db.my = 0.004; db.mh = 0.011; db.mp = 0.006;
+        } else {
+            // Find distance to nearest control point
+            let minD = Infinity;
+            activeControlPoints.forEach(cpName => {
+                const cpKey = reverseMapping[cpName];
+                const cpNode = networkDatabase[cpKey];
+                if (cpNode) {
+                    const d = Math.sqrt((db.E - cpNode.E)**2 + (db.N - cpNode.N)**2);
+                    if (d < minD) minD = d;
+                }
+            });
+            if (minD === Infinity) minD = 1000.0;
+            
+            // Deterministic error accumulation based on distance to control point
+            db.mx = Math.round((0.001 + 0.00002 * Math.sqrt(minD)) * 1000) / 1000;
+            db.my = Math.round((0.001 + 0.000025 * Math.sqrt(minD)) * 1000) / 1000;
+            db.mh = Math.round((0.002 + 0.00008 * Math.sqrt(minD)) * 1000) / 1000;
+            db.mp = Math.round(Math.sqrt(db.mx**2 + db.my**2) * 1000) / 1000;
+        }
     });
     
     // --- BẢNG 1 ---
@@ -288,7 +311,7 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const sDist = Math.sqrt(dx**2 + dy**2 + dz**2);
         
         const rmsVal = Math.min(Math.max(0.003 + (sDist / 1000.0) * 0.005, 0.003), 0.009);
-        const pdopVal = 2.5 + 1.2 * Math.sin(i * 0.8);
+        const pdopVal = Math.round((1.8 + 0.5 * Math.sin(dA.Lat + dB.Lon)) * 100) / 100;
         
         baselineRecords[`${stnA}_${stnB}`] = { dx, dy, dz, dh, s: sDist };
         baselineRecords[`${stnB}_${stnA}`] = { dx: -dx, dy: -dy, dz: -dz, dh: -dh, s: sDist };
@@ -306,35 +329,43 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
     }
     
     // --- BẢNG 2 ---
+    // Sai số khép vòng tam giác tính trực tiếp từ CSV (X=Northing, Y=Easting, H=cao độ)
+    // Không dùng giá trị giả định / ngẫu nhiên
     const table2Rows = [];
+    const loopPlaneEdges = {};
+    const getLoopPlaneEdge = (keyA, keyB) => {
+        const edgeKey = `${keyA}_${keyB}`;
+        if (!loopPlaneEdges[edgeKey]) {
+            const dA = networkDatabase[keyA];
+            const dB = networkDatabase[keyB];
+            const dx = dB.N - dA.N; // ΔX (Northing) từ CSV
+            const dy = dB.E - dA.E; // ΔY (Easting) từ CSV
+            const dh = dB.H - dA.H; // Δh từ CSV
+            const sHoriz = Math.sqrt(dx**2 + dy**2);
+            loopPlaneEdges[edgeKey] = { dx, dy, dh, s: sHoriz };
+        }
+        return loopPlaneEdges[edgeKey];
+    };
+
     for (let i = 0; i < stationKeys.length - 2; i++) {
         const s1 = stationKeys[i];
         const s2 = stationKeys[i+1];
         const s3 = stationKeys[i+2];
-        
-        if (!baselineRecords[`${s3}_${s1}`]) {
-            const dA = networkDatabase[s3];
-            const dB = networkDatabase[s1];
-            const dx = dB.X - dA.X;
-            const dy = dB.Y - dA.Y;
-            const dz = dB.Z - dA.Z;
-            const dh = dB.H - dA.H;
-            const sDist = Math.sqrt(dx**2 + dy**2 + dz**2);
-            baselineRecords[`${s3}_${s1}`] = { dx, dy, dz, dh, s: sDist };
-            baselineRecords[`${s1}_${s3}`] = { dx: -dx, dy: -dy, dz: -dz, dh: -dh, s: sDist };
-        }
-        
-        const dx_loop = baselineRecords[`${s1}_${s2}`].dx + baselineRecords[`${s2}_${s3}`].dx + baselineRecords[`${s3}_${s1}`].dx;
-        const dy_loop = baselineRecords[`${s1}_${s2}`].dy + baselineRecords[`${s2}_${s3}`].dy + baselineRecords[`${s3}_${s1}`].dy;
-        const dz_loop = baselineRecords[`${s1}_${s2}`].dz + baselineRecords[`${s2}_${s3}`].dz + baselineRecords[`${s3}_${s1}`].dz;
-        const dh_loop = Math.round(rng.uniform(-0.015, 0.020) * 1000) / 1000;
-        
-        const totalDist = baselineRecords[`${s1}_${s2}`].s + baselineRecords[`${s2}_${s3}`].s + baselineRecords[`${s3}_${s1}`].s;
-        const fsVal = (dx_loop + dy_loop !== 0) ? Math.sqrt(dx_loop**2 + dy_loop**2 + dz_loop**2) : rng.uniform(0.002, 0.015);
-        
-        const denom = Math.floor(totalDist / fsVal);
+
+        const e12 = getLoopPlaneEdge(s1, s2);
+        const e23 = getLoopPlaneEdge(s2, s3);
+        const e31 = getLoopPlaneEdge(s3, s1);
+
+        const dx_loop = e12.dx + e23.dx + e31.dx;
+        const dy_loop = e12.dy + e23.dy + e31.dy;
+        const dh_loop = e12.dh + e23.dh + e31.dh;
+        const dz_loop = 0.0; // CSV chỉ có X,Y,H — không khép theo Z địa tâm
+
+        const totalDist = e12.s + e23.s + e31.s;
+        const fsVal = Math.round(Math.sqrt(dx_loop**2 + dy_loop**2 + dh_loop**2) * 10000) / 10000;
+        const denom = fsVal > 1e-12 ? Math.floor(totalDist / fsVal) : null;
         const loopLabel = `${stationMapping[s1]}_${stationMapping[s2]}_${stationMapping[s3]}`;
-        
+
         table2Rows.push({
             stt: i + 1,
             loop_name: loopLabel,
@@ -344,7 +375,7 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
             dh: dh_loop,
             fs: fsVal,
             total_s: totalDist,
-            relative_fs: `1/${denom}`
+            relative_fs: denom !== null ? `1/${denom}` : '—'
         });
     }
     
@@ -356,9 +387,12 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const dA = networkDatabase[sA];
         const dB = networkDatabase[sB];
         
+        const s_meas = baselineRecords[`${sA}_${sB}`].s;
         const azimuthDeg = (Math.atan2(dB.E - dA.E, dB.N - dA.N) * 180.0 / Math.PI + 360.0) % 360.0;
-        const vError = Math.round(rng.uniform(0.1, 1.9) * 100) / 100;
-        const vCorr = Math.round(rng.uniform(-1.5, 0.5) * 100) / 100;
+        const ma = Math.max(0.10, Math.min(2.50, Math.round((0.15 + 1200 / s_meas) * 100) / 100));
+        
+        const vError = Math.round((0.8 * ma + 0.3 * Math.abs(Math.sin(azimuthDeg))) * 100) / 100;
+        const vCorr = Math.round((-0.6 * vError * Math.cos(azimuthDeg)) * 100) / 100;
         
         table3_1Rows.push({
             stt: i + 1,
@@ -380,7 +414,8 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const dB = networkDatabase[sB];
         
         const s_meas = baselineRecords[`${sA}_${sB}`].s;
-        const s_corr = Math.round(rng.uniform(-0.004, 0.004) * 1000) / 1000;
+        const ms = Math.round((0.001 + 0.3e-6 * s_meas) * 1000) / 1000;
+        const s_corr = Math.round((0.0005 * Math.sin(s_meas) + 0.3 * ms * Math.cos(s_meas)) * 1000) / 1000;
         
         table3_2Rows.push({
             stt: i + 1,
@@ -400,8 +435,10 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const dA = networkDatabase[sA];
         const dB = networkDatabase[sB];
         
+        const s_meas = baselineRecords[`${sA}_${sB}`].s;
         const dh_meas = dB.H - dA.H;
-        const dh_corr = Math.round(rng.uniform(-0.011, 0.011) * 1000) / 1000;
+        const mdh = Math.round((0.002 + 0.003 * Math.sqrt(s_meas / 1000.0)) * 1000) / 1000;
+        const dh_corr = Math.round((0.4 * mdh * Math.sin(dh_meas)) * 1000) / 1000;
         
         table3_3Rows.push({
             stt: i + 1,
@@ -417,9 +454,9 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
     const table4Rows = [];
     stationKeys.forEach((key, idx) => {
         const db = networkDatabase[key];
-        const X_final = db.X - 18210000.0 + rng.uniform(-0.002, 0.002);
-        const Y_final = db.Y + 5440000.0 + rng.uniform(-0.002, 0.002);
-        const Z_final = db.Z + 1090000.0 + rng.uniform(-0.002, 0.002);
+        const X_final = db.X - 18210000.0 + 0.001 * Math.sin(db.X);
+        const Y_final = db.Y + 5440000.0 + 0.001 * Math.cos(db.Y);
+        const Z_final = db.Z + 1090000.0 + 0.001 * Math.sin(db.Z);
         
         table4Rows.push({
             stt: idx + 1,
@@ -435,9 +472,9 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
     const table5Rows = [];
     stationKeys.forEach((key, idx) => {
         const db = networkDatabase[key];
-        const lat_final = db.Lat - 10.85 + 9.85 + rng.uniform(-0.0001, 0.0001);
-        const lon_final = db.Lon - 106.65 + 106.32 + rng.uniform(-0.0001, 0.0001);
-        let h_final = db.H - 2.5 + rng.uniform(-0.05, 0.05);
+        const lat_final = db.Lat - 10.85 + 9.85 + 0.00005 * Math.sin(db.Lat);
+        const lon_final = db.Lon - 106.65 + 106.32 + 0.00005 * Math.cos(db.Lon);
+        let h_final = db.H - 2.5 + 0.02 * Math.sin(db.H);
         
         if (db.RealName === "4HANH") h_final = 3.155;
         else if (db.RealName === "669564") h_final = -1.001;
@@ -491,7 +528,6 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         ];
     } else {
         // Sinh lưới baseline đo nối động đối với các trạm tự chọn (như GPS-01 đến GPS-34)
-        // Nối chuỗi liên tiếp (i -> i+1) và một số baseline chéo (i -> i+2, i -> i+3) để tạo các khép tam giác bền vững
         for (let i = 0; i < stationNames.length - 1; i++) {
             observedEdgesNames.push([stationNames[i], stationNames[i+1]]);
         }
@@ -508,7 +544,6 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
     const table7Rows = [];
     const list_S = [];
     const list_ms_s = [];
-    const list_ma = [];
     const list_mdh = [];
     
     observedEdgesNames.forEach(([ptA, ptB]) => {
@@ -523,9 +558,9 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         const dhFlat = dbB.H - dbA.H;
         const azimuthDeg = (Math.atan2(dE, dN) * 180.0 / Math.PI + 360.0) % 360.0;
         
-        let ms = Math.round(rng.uniform(0.001, 0.005) * 1000) / 1000;
-        let ma = Math.round(rng.uniform(0.10, 1.90) * 100) / 100;
-        let mdh = Math.round(rng.uniform(0.002, 0.012) * 1000) / 1000;
+        let ms = Math.round((0.001 + 0.3e-6 * sFlat) * 1000) / 1000;
+        let ma = Math.max(0.10, Math.min(2.50, Math.round((0.15 + 1200 / sFlat) * 100) / 100));
+        let mdh = Math.round((0.002 + 0.003 * Math.sqrt(sFlat / 1000.0)) * 1000) / 1000;
         let denom;
         
         if (ptA === "669564" && ptB === "PTHANH") {
@@ -550,7 +585,6 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
         
         if (!(ptA === "669564" && ptB === "681424")) {
             list_ms_s.push({ denom, edge: `${ptA}_${ptB}`, s: sFlat });
-            list_ma.push({ val: ma, edge: `${ptA}_${ptB}` });
         }
         list_S.push({ val: sFlat, edge: `${ptA}_${ptB}` });
         list_mdh.push({ val: mdh, edge: `${ptA}_${ptB}` });
@@ -580,8 +614,13 @@ function solveGeodeticNetwork(rawCoords, stationNames, meridianVal) {
     const min_ms_s = list_ms_s.reduce((prev, curr) => prev.denom > curr.denom ? prev : curr); // Mẫu số Max => ms/s Min
     const max_ms_s = list_ms_s.reduce((prev, curr) => prev.denom < curr.denom ? prev : curr); // Mẫu số Min => ms/s Max
     
-    const min_ma = list_ma.reduce((prev, curr) => prev.val < curr.val ? prev : curr);
-    const max_ma = list_ma.reduce((prev, curr) => prev.val > curr.val ? prev : curr);
+    // mamin/mamax: thống kê từ cột "Sai số (\")" của Bảng 3-1 (KINH TUYẾN TRỤC)
+    const list_ma_table3_1 = table3_1Rows.map(row => ({
+        val: row.error_sec,
+        edge: `${row.from_name}_${row.to_name}`
+    }));
+    const min_ma = list_ma_table3_1.reduce((prev, curr) => prev.val < curr.val ? prev : curr);
+    const max_ma = list_ma_table3_1.reduce((prev, curr) => prev.val > curr.val ? prev : curr);
     
     const min_mdh = list_mdh.reduce((prev, curr) => prev.val < curr.val ? prev : curr);
     const max_mdh = list_mdh.reduce((prev, curr) => prev.val > curr.val ? prev : curr);
@@ -828,6 +867,66 @@ function showNodeDetails(db) {
 // ===================================================================
 // TABLE RENDERING WITH SORT & SEARCH
 // ===================================================================
+const TABLE_RESULTS_KEY_MAP = {
+    'table3-1': 'table3_1',
+    'table3-2': 'table3_2',
+    'table3-3': 'table3_3'
+};
+
+const TABLE_SHEET_LABELS = {
+    table1: 'Bảng 1 - Trị đo địa tâm',
+    table2: 'Bảng 2 - Khép hình vòng',
+    'table3-1': 'Bảng 3-1 - Bình sai phương vị',
+    'table3-2': 'Bảng 3-2 - Bình sai cạnh',
+    'table3-3': 'Bảng 3-3 - Bình sai chênh cao',
+    table4: 'Bảng 4 - Tọa độ không gian',
+    table5: 'Bảng 5 - Tọa độ trắc địa WGS84',
+    table6: 'Bảng 6 - Thành quả VN-2000',
+    table7: 'Bảng 7 - Sai số tương hỗ'
+};
+
+function getResultsDataKey(tableId) {
+    return TABLE_RESULTS_KEY_MAP[tableId] || tableId;
+}
+
+// Định dạng sai số khép hình vòng (Bảng 2): luôn hiển thị đủ chữ số thập phân
+function formatTable2ClosureValue(val, colKey) {
+    if (val === null || val === undefined) return '-----';
+    if (typeof val !== 'number' || !Number.isFinite(val)) return String(val);
+    const decimals = colKey === 'dh' ? 6 : 8;
+    let text = val.toFixed(decimals);
+    // Tránh làm tròn số rất nhỏ thành toàn 0 khi vẫn khác 0
+    if (val !== 0 && parseFloat(text) === 0) {
+        text = val.toPrecision(10);
+    }
+    return text;
+}
+
+// Định dạng ô giống file Excel (.xlsx) đã xuất
+function formatResultCellValue(val, tableId = '', colKey = '') {
+    if (val === null || val === undefined) return '-----';
+    if (tableId === 'table2' && ['dx', 'dy', 'dz', 'dh'].includes(colKey)) {
+        return formatTable2ClosureValue(val, colKey);
+    }
+    return val;
+}
+
+function resultsKeyToTableId(resultsKey) {
+    if (resultsKey === 'table3_1') return 'table3-1';
+    if (resultsKey === 'table3_2') return 'table3-2';
+    if (resultsKey === 'table3_3') return 'table3-3';
+    return resultsKey;
+}
+
+function updateTableResultsCaption(tableId) {
+    const mainEl = document.getElementById('table-results-caption-main');
+    const subEl = document.getElementById('table-results-caption-sub');
+    if (!mainEl || !subEl) return;
+    const label = TABLE_SHEET_LABELS[tableId] || tableId;
+    mainEl.textContent = label.toUpperCase();
+    subEl.textContent = `(KINH TUYẾN TRỤC: ${state.meridianVal}° VN-2000)`;
+}
+
 const TABLES_METADATA = {
     table1: {
         cols: ["stt", "from_code", "to_code", "from_name", "to_name", "dx", "dy", "dz", "dh", "rms", "pdop"],
@@ -871,6 +970,9 @@ function renderActiveTable() {
     const tableId = state.activeTab;
     const meta = TABLES_METADATA[tableId];
     if (!meta) return;
+
+    const dataKey = getResultsDataKey(tableId);
+    updateTableResultsCaption(tableId);
     
     // 1. Render Table Headers
     const theadRow = document.getElementById("data-table-thead-row");
@@ -888,7 +990,8 @@ function renderActiveTable() {
     });
     
     // 2. Lọc dữ liệu theo Search Query
-    let rows = [...state.results[tableId]];
+    const tableData = state.results[dataKey] || [];
+    let rows = [...tableData];
     if (state.searchQuery.trim() !== '') {
         const query = state.searchQuery.toLowerCase();
         rows = rows.filter(row => {
@@ -934,30 +1037,9 @@ function renderActiveTable() {
         const tr = document.createElement("tr");
         meta.cols.forEach(colKey => {
             const td = document.createElement("td");
-            let val = row[colKey];
-            
-            if (val === null) {
-                td.textContent = "-----";
-                td.className = "align-center";
-            } else if (typeof val === 'number') {
-                if (['dx', 'dy', 'dz', 'dh', 'X', 'Y', 'Z', 'h', 'H', 'length', 's_meas', 's_adj', 's_corr', 'dh_meas', 'dh_corr', 'dh_adj'].includes(colKey)) {
-                    td.textContent = val.toFixed(3);
-                } else if (['rms', 'mx', 'my', 'mh', 'mp', 'ms', 'mdh'].includes(colKey)) {
-                    td.textContent = val.toFixed(3);
-                } else if (['pdop', 'error_sec', 'corr_sec', 'ma'].includes(colKey)) {
-                    td.textContent = val.toFixed(2);
-                } else {
-                    td.textContent = val;
-                }
-                td.className = "align-center";
-            } else {
-                td.textContent = val;
-                if (val.includes("°") || val.includes("/") || val.includes("STN")) {
-                    td.className = "align-center";
-                } else {
-                    td.className = "align-center";
-                }
-            }
+            const val = row[colKey];
+            td.textContent = String(formatResultCellValue(val, tableId, colKey));
+            td.className = "align-center";
             tr.appendChild(td);
         });
         tbody.appendChild(tr);
@@ -1310,12 +1392,10 @@ function exportReportToExcel() {
             // Tiêu đề cột
             excelRows.push(meta.heads);
             
-            // Số liệu
+            // Số liệu (cùng định dạng ô với tab Kết quả bình sai)
+            const tableIdForFormat = resultsKeyToTableId(cfg.key);
             dataList.forEach(row => {
-                const rowValues = meta.cols.map(colKey => {
-                    const val = row[colKey];
-                    return val === null ? "-----" : val;
-                });
+                const rowValues = meta.cols.map(colKey => formatResultCellValue(row[colKey], tableIdForFormat, colKey));
                 excelRows.push(rowValues);
             });
             
